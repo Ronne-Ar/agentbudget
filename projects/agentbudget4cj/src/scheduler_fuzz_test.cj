@@ -351,6 +351,96 @@ public func testSqueezeDropsSchemasToFitTheMessageReserve() {
     @Expect(p.toolReason.contains("squeezed"), true)
 }
 
+// ---------------------------------------------------------------------------
+// Semantic blending (docs/22)
+// ---------------------------------------------------------------------------
+
+func semPool(): ToolPool {
+    let pool = ToolPool()
+    // Two tools with no lexical evidence for the query "zzz".
+    pool.add(ToolSpec("a.any", "nothing relevant", [], "{}"))
+    pool.add(ToolSpec("b.any", "nothing relevant", [], "{}"))
+    return pool
+}
+
+@Test
+public func testSemanticWeightZeroIsIdentity() {
+    let pool = semPool()
+    let vec = ArrayList<Int64>()
+    vec.add(0)
+    vec.add(100)
+    pool.setSemantic(0, vec)
+    @Expect(pool.scoreAll("zzz")[0], 0)
+    @Expect(pool.scoreAll("zzz")[1], 0)
+}
+
+@Test
+public func testSemanticWeightHundredUsesSemanticOnly() {
+    let pool = semPool()
+    let vec = ArrayList<Int64>()
+    vec.add(10)
+    vec.add(90)
+    pool.setSemantic(100, vec)
+    let s = pool.scoreAll("zzz")
+    @Expect(s[0], 10)
+    @Expect(s[1], 90)
+}
+
+@Test
+public func testSemanticBlendScalesLexicalToHundred() {
+    let pool = semPool()
+    // "relevant" scores +3 for both tools; at w=50 lexical 30 blends with sem.
+    let vec = ArrayList<Int64>()
+    vec.add(0)
+    vec.add(100)
+    pool.setSemantic(50, vec)
+    let s = pool.scoreAll("relevant")
+    @Expect(s[0], 15) // (50*30 + 50*0) / 100
+    @Expect(s[1], 65) // (50*30 + 50*100) / 100
+}
+
+@Test
+public func testSemanticClampsOutOfRangeAndShortVectors() {
+    let pool = semPool()
+    let vec = ArrayList<Int64>()
+    vec.add(-50)
+    vec.add(999)
+    pool.setSemantic(100, vec)
+    let s = pool.scoreAll("zzz")
+    @Expect(s[0], 0)
+    @Expect(s[1], 100)
+    // A vector shorter than the pool must not crash or leak stale scores.
+    let short = ArrayList<Int64>()
+    short.add(40)
+    pool.setSemantic(100, short)
+    let s2 = pool.scoreAll("zzz")
+    @Expect(s2[0], 40)
+    @Expect(s2[1], 0)
+}
+
+@Test
+public func testSemanticAffectsKAndSelectionConsistently() {
+    let pool = semPool()
+    let vec = ArrayList<Int64>()
+    vec.add(10)
+    vec.add(90)
+    pool.setSemantic(100, vec)
+    let picked = pool.selectTopK("zzz", 1)
+    @Expect(picked[0].name, "b.any")
+    let scores = pool.scoreAll("zzz")
+    @Expect(scores[1], 90)
+}
+
+@Test
+public func testSemanticVectorParsing() {
+    let v = parseSemVec("0,55,100")
+    @Expect(v.size, 3)
+    @Expect(v[1], 55)
+    let bad = parseSemVec("x,7")
+    @Expect(bad[0], 0)
+    @Expect(bad[1], 7)
+}
+
 @Test
 public func testPolicyFlagParsing() {
     @Expect(hasFlag("tie,lowsignal", "tie"), true)

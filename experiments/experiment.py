@@ -325,6 +325,52 @@ def _tasks_hard():
 TASKS_HARD = _tasks_hard()
 
 
+def _tasks_para():
+    """Clear intent, no lexical overlap: the case semantics should win.
+
+    Each utterance is something a person would say with an obvious intent,
+    while sharing almost no words with the English tool description.
+    """
+    specs = [
+        ("calendar.create", ["title", "start"], "hard", [
+            "what is on my agenda tomorrow at three",
+            "block out an hour for the design review on friday",
+        ]),
+        ("contact.lookup", ["name"], "easy", [
+            "how do I reach my supervisor Zhang",
+            "get me the number for the vendor guy",
+        ]),
+        ("file.search", ["query", "limit"], "medium", [
+            "dig up the slides I used last week",
+            "where did I save the budget spreadsheet",
+        ]),
+        ("notice.send", ["text"], "easy", [
+            "remind me to submit the homework before midnight",
+            "ping me when the build finishes",
+        ]),
+        ("web.search", ["query", "limit"], "medium", [
+            "look up the release notes for this version",
+            "who won the match last night",
+        ]),
+        ("music.play", ["track"], "easy", [
+            "put on something by Taylor Swift",
+        ]),
+        ("weather.query", ["city"], "easy", [
+            "do I need an umbrella tomorrow",
+        ]),
+    ]
+    out = []
+    for gold, req, diff, utterances in specs:
+        for i, u in enumerate(utterances):
+            out.append({"id": f"{gold}#para{i}", "utterance": u, "gold_tool": gold,
+                        "required_args": req,
+                        "difficulty": {"easy": 0.2, "medium": 0.5, "hard": 0.8}[diff]})
+    return out
+
+
+TASKS_PARA = _tasks_para()
+
+
 # ---------------------------------------------------------------------------
 # Network profiles
 # ---------------------------------------------------------------------------
@@ -1076,10 +1122,14 @@ def main():
     ap.add_argument("--pool", type=int, default=0,
                     help="restrict the tool pool to its first N tools (0 = all)")
     ap.add_argument("--limit", type=int, default=0, help="cap tasks per profile (0 = all)")
-    ap.add_argument("--tasks", default="en", choices=("en", "zh", "hard"),
+    ap.add_argument("--tasks", default="en", choices=("en", "zh", "hard", "para"),
                     help="task set: en | zh | hard (docs/21 evaluation set)")
     ap.add_argument("--policy", default="",
                     help="engine policy flags: tie,lowsignal,elbow,squeeze")
+    ap.add_argument("--semantic", action="store_true",
+                    help="blend Ollama embedding similarity into the retrieval score")
+    ap.add_argument("--sem-weight", type=int, default=50,
+                    help="0..100, share of the blended score taken by semantics")
     ap.add_argument("--multiturn", action="store_true",
                     help="run the planner->executor->verifier loop so the message "
                          "representation decision becomes observable")
@@ -1119,8 +1169,18 @@ def main():
         ap.error(f"unknown --msg-mode {bad_modes}; choose legacy|guaranteed|auto|lossless|budget")
     if any(m != "legacy" for m in msg_modes) and not args.multiturn:
         ap.error("--msg-mode guaranteed/auto only applies with --multiturn")
-    task_set = {"zh": TASKS_ZH, "hard": TASKS_HARD}.get(args.tasks, TASKS)
+    task_set = {"zh": TASKS_ZH, "hard": TASKS_HARD, "para": TASKS_PARA}.get(
+        args.tasks, TASKS)
     tasks = task_set[: args.limit] if args.limit else task_set
+    sem_verbs = []
+    if args.semantic:
+        import embed_tools
+        data = embed_tools.load()
+        vecs = []
+        for t in tasks:
+            v = embed_tools.semantic_vector(t["utterance"], data)
+            vecs.append(",".join(str(x) for x in v))
+        sem_verbs = [f"semq|{args.sem_weight}|" + ";".join(vecs)]
 
     records = []
     for mode in modes:
@@ -1140,7 +1200,7 @@ def main():
                             "top_k": top_k, "query": t["utterance"],
                         } for t in tasks]
 
-                        pre = [f"policy|{args.policy}"] if args.policy else []
+                        pre = ([f"policy|{args.policy}"] if args.policy else []) + sem_verbs
                         decisions = engine.plan_batch(requests, pre_verbs=pre)
                         for mm in msg_modes:
                             for task, dec in zip(tasks, decisions):

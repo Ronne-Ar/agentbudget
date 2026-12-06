@@ -193,6 +193,34 @@ public class ToolPool {
         return this.noiseSeed
     }
 
+    // Semantic scores supplied by the driver (docs/22). Index-aligned with the
+    // pool; weight 0 means "not in use", which is the historical path.
+    private var semWeight: Int64 = 0
+    private var semScores: ArrayList<Int64> = ArrayList<Int64>()
+    // When on, semantics are only blended for weak lexical evidence (top <= 4).
+    // Strong lexical evidence is precise and should not be diluted.
+    private var semAdaptive: Bool = false
+
+    public func setSemanticAdaptive(on: Bool): Unit {
+        this.semAdaptive = on
+    }
+
+    public func setSemantic(weight: Int64, scores: ArrayList<Int64>): Unit {
+        var w = weight
+        if (w < 0) {
+            w = 0
+        }
+        if (w > 100) {
+            w = 100
+        }
+        this.semWeight = w
+        this.semScores = scores
+    }
+
+    public func getSemWeight(): Int64 {
+        return this.semWeight
+    }
+
     // Opt-in tie-breaking (policy flag `tie`). Off by default so historical
     // results keep their exact pool-order behaviour.
     private var tieBreak: Bool = false
@@ -243,8 +271,10 @@ public class ToolPool {
         return sb.toString()
     }
 
-    // Naive lexical relevance over an already-normalised query.
-    private func scorePrepared(t: ToolSpec, qLower: String, words: ArrayList<String>): Int64 {
+    // Naive lexical relevance over an already-normalised query, optionally
+    // blended with a driver-supplied semantic score for this tool.
+    private func scorePrepared(t: ToolSpec, qLower: String, words: ArrayList<String>,
+        idx: Int64): Int64 {
         var s: Int64 = 0
         if (qLower.contains(t.getNameLower())) {
             s += 10
@@ -266,9 +296,48 @@ public class ToolPool {
             // Keyed on the tool name and the query, not on the pool index: the
             // same tool keeps its error when the pool is truncated, and
             // different tasks get independent errors.
-            return jitter(t.getNameLower(), qLower, this.noiseSeed, 11, 12, s, this.noisePct)
+            s = jitter(t.getNameLower(), qLower, this.noiseSeed, 11, 12, s, this.noisePct)
         }
         return s
+    }
+
+    // Put both signals on a 0..100 scale before blending: lexical scores top
+    // out around 10, semantic scores are already 0..100.
+    private func blendSem(raw: Int64, idx: Int64, w: Int64): Int64 {
+        if (w <= 0 || idx >= this.semScores.size) {
+            return raw
+        }
+        var sem = this.semScores[idx]
+        if (sem < 0) {
+            sem = 0
+        }
+        if (sem > 100) {
+            sem = 100
+        }
+        let lexScaled = raw * 10
+        return ((100 - w) * lexScaled + w * sem) / 100
+    }
+
+    // Adaptive weight: strong lexical evidence means the query is unambiguous
+    // and semantics only flatten the distribution (measured: k 1.73 -> 3.20 on
+    // the baseline set). Weak evidence is where embeddings actually help.
+    private func effectiveSemWeight(raws: ArrayList<Int64>): Int64 {
+        if (this.semWeight <= 0) {
+            return 0
+        }
+        if (!this.semAdaptive) {
+            return this.semWeight
+        }
+        var top: Int64 = 0
+        for (r in raws) {
+            if (r > top) {
+                top = r
+            }
+        }
+        if (top <= 4) {
+            return this.semWeight
+        }
+        return 0
     }
 
     // Top-k by lexical relevance, ties broken by pool order.
@@ -291,9 +360,21 @@ public class ToolPool {
     public func scoreAll(query: String): ArrayList<Int64> {
         let qLower = query.toAsciiLower()
         let words = normalizeQueryWords(qLower)
-        let scores = ArrayList<Int64>()
+        let raw = ArrayList<Int64>()
+        var idx: Int64 = 0
         for (t in this.tools) {
-            scores.add(this.scorePrepared(t, qLower, words))
+            raw.add(this.scorePrepared(t, qLower, words, idx))
+            idx += 1
+        }
+        let w = this.effectiveSemWeight(raw)
+        if (w <= 0) {
+            return raw
+        }
+        let scores = ArrayList<Int64>()
+        var i: Int64 = 0
+        while (i < raw.size) {
+            scores.add(this.blendSem(raw[i], i, w))
+            i += 1
         }
         return scores
     }
@@ -305,9 +386,20 @@ public class ToolPool {
             return picked
         }
 
-        let scores = ArrayList<Int64>()
+        let raw = ArrayList<Int64>()
+        var si: Int64 = 0
         for (t in this.tools) {
-            scores.add(this.scorePrepared(t, qLower, words))
+            raw.add(this.scorePrepared(t, qLower, words, si))
+            si += 1
+        }
+        let scores = raw
+        let w = this.effectiveSemWeight(raw)
+        if (w > 0) {
+            var bi: Int64 = 0
+            while (bi < scores.size) {
+                scores[bi] = this.blendSem(raw[bi], bi, w)
+                bi += 1
+            }
         }
 
         let used = ArrayList<Bool>()

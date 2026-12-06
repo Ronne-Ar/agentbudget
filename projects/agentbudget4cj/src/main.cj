@@ -163,6 +163,22 @@ func hasFlag(policy: String, flag: String): Bool {
 
 func applyPoolPolicy(pool: ToolPool, policy: String): Unit {
     pool.setTieBreak(hasFlag(policy, "tie"))
+    pool.setSemanticAdaptive(hasFlag(policy, "semadaptive"))
+}
+
+// One semantic vector: comma-separated integers, index-aligned with the pool.
+func parseSemVec(s: String): ArrayList<Int64> {
+    let out = ArrayList<Int64>()
+    for (x in s.split(",")) {
+        var v: Int64 = 0
+        try {
+            v = Int64.parse(x.trimAscii())
+        } catch (e: Exception) {
+            v = 0
+        }
+        out.add(v)
+    }
+    return out
 }
 
 func planLine(line: String, pool: ToolPool, tokenNoisePct: Int64, tokenNoiseSeed: Int64): String {
@@ -504,6 +520,10 @@ main(): Int64 {
     var tokenPct: Int64 = 0
     var tokenSeed: Int64 = 0
     var policy = ""
+    // Semantic queue (docs/22): one vector per upcoming plan line, in order.
+    var semWeight: Int64 = 0
+    var semQueue = ArrayList<String>()
+    var semIdx: Int64 = 0
     var running = true
     while (running) {
         match (Console.stdIn.readln()) {
@@ -563,7 +583,40 @@ main(): Int64 {
                             policy = head[1]
                             applyPoolPolicy(pool, policy)
                             println("ok\tpolicy=" + policy)
+                        } else if (head.size >= 3 && head[0] == "semq") {
+                            // Queue of semantic score vectors, one per plan line:
+                            //   semq|<weightPct>|<v1>;<v2>;...
+                            // Vectors are index-aligned with the pool; weight 0
+                            // disables the blend and restores the lexical path.
+                            try {
+                                semWeight = Int64.parse(head[1])
+                            } catch (e: Exception) {
+                                semWeight = 0
+                            }
+                            var joined = ""
+                            var hi: Int64 = 2
+                            while (head.size > hi) {
+                                if (joined.size > 0) {
+                                    joined += "|"
+                                }
+                                joined += head[hi]
+                                hi += 1
+                            }
+                            semQueue = ArrayList<String>()
+                            for (v in joined.split(";")) {
+                                if (v.trimAscii().size > 0) {
+                                    semQueue.add(v.trimAscii())
+                                }
+                            }
+                            semIdx = 0
+                            println("ok\tsemq=" + semQueue.size.toString())
                         } else {
+                            if (semIdx < semQueue.size) {
+                                pool.setSemantic(semWeight, parseSemVec(semQueue[semIdx]))
+                                semIdx += 1
+                            } else {
+                                pool.setSemantic(0, ArrayList<Int64>())
+                            }
                             println(planLineWithPolicy(flat, pool, tokenPct, tokenSeed, policy))
                         }
                     }
