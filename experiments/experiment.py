@@ -1201,6 +1201,11 @@ def main():
                         } for t in tasks]
 
                         pre = ([f"policy|{args.policy}"] if args.policy else []) + sem_verbs
+                        if "squeeze" in args.policy:
+                            # Reserve a sixth of the remaining budget for the
+                            # message, capped, instead of the 8-token floor.
+                            left = budget["cap"] - budget["spent"]
+                            pre = pre + [f"reserve|{max(8, min(128, left // 6))}"]
                         decisions = engine.plan_batch(requests, pre_verbs=pre)
                         for mm in msg_modes:
                             for task, dec in zip(tasks, decisions):

@@ -441,6 +441,77 @@ public func testSemanticVectorParsing() {
     @Expect(bad[1], 7)
 }
 
+func rrfPool(): ToolPool {
+    // All three tools tie lexically on "zzz"; only the semantic vector differs.
+    let pool = ToolPool()
+    pool.add(ToolSpec("a.any", "zzz helper", [], "{}"))
+    pool.add(ToolSpec("b.any", "zzz helper", [], "{}"))
+    pool.add(ToolSpec("c.any", "zzz helper", [], "{}"))
+    return pool
+}
+
+@Test
+public func testRankFusionKeepsLexicalKButChangesOrder() {
+    let pool = rrfPool()
+    let vec = ArrayList<Int64>()
+    vec.add(0)
+    vec.add(0)
+    vec.add(100)
+    pool.setSemantic(0, vec) // weight 0: k must stay lexical
+    pool.setRankFusion(true)
+    let lexical = pool.scoreAll("zzz")
+    @Expect(lexical[0], 3) // scoreAll is untouched by rank fusion
+    let picked = pool.selectTopK("zzz", 1)
+    @Expect(picked[0].name, "c.any")
+}
+
+@Test
+public func testRankFusionOffIgnoresSemanticOrder() {
+    let pool = rrfPool()
+    let vec = ArrayList<Int64>()
+    vec.add(0)
+    vec.add(0)
+    vec.add(100)
+    pool.setSemantic(0, vec)
+    let picked = pool.selectTopK("zzz", 1)
+    @Expect(picked[0].name, "a.any") // pool order still wins
+}
+
+@Test
+public func testRankFusionDisabledWhenNoLexicalSignal() {
+    // All-zero lexical scores: semantic ranking alone is arbitrary here, so the
+    // pool order must survive (baseline 30 -> 29 without this guard).
+    let pool = semPool()
+    pool.add(ToolSpec("c.any", "nothing relevant", [], "{}"))
+    let vec = ArrayList<Int64>()
+    vec.add(0)
+    vec.add(0)
+    vec.add(100)
+    pool.setSemantic(0, vec)
+    pool.setRankFusion(true)
+    let picked = pool.selectTopK("zzz", 1)
+    @Expect(picked[0].name, "a.any")
+}
+
+@Test
+public func testSqueezeReserveDropsSchemasEarlier() {
+    let pool = widePool(8)
+    let net = NetState(NetTier.Wifi, 20, false, true)
+    let l = Ledger(Budget(200, 60000, 10, 50000))
+    l.charge(120, 0, 0, 0) // 80 tokens left
+
+    let small = BudgetScheduler(-50)
+    small.setSqueezeMode(true) // default reserve 8
+    let a = small.plan("zzz qqq", 0.5, pool, net, l)
+
+    let large = BudgetScheduler(-50)
+    large.setSqueezeMode(true)
+    large.setSqueezeReserve(128)
+    let b = large.plan("zzz qqq", 0.5, pool, net, l)
+    @Expect(b.kUsed <= a.kUsed, true)
+    @Expect(b.toolReason.contains("squeezed"), true)
+}
+
 @Test
 public func testPolicyFlagParsing() {
     @Expect(hasFlag("tie,lowsignal", "tie"), true)

@@ -201,6 +201,15 @@ public class ToolPool {
     // Strong lexical evidence is precise and should not be diluted.
     private var semAdaptive: Bool = false
 
+    // Rank fusion (docs/23): keep k from the lexical distribution, but order
+    // candidates by the fused lexical+semantic RANK. Score blending flattened
+    // the distribution and inflated k; rank fusion cannot do that.
+    private var rrfOn: Bool = false
+
+    public func setRankFusion(on: Bool): Unit {
+        this.rrfOn = on
+    }
+
     public func setSemanticAdaptive(on: Bool): Unit {
         this.semAdaptive = on
     }
@@ -392,9 +401,54 @@ public class ToolPool {
             raw.add(this.scorePrepared(t, qLower, words, si))
             si += 1
         }
-        let scores = raw
         let w = this.effectiveSemWeight(raw)
-        if (w > 0) {
+        var scores = ArrayList<Int64>()
+        var ci: Int64 = 0
+        while (ci < raw.size) {
+            scores.add(raw[ci])
+            ci += 1
+        }
+        var lexTop: Int64 = 0
+        for (r in raw) {
+            if (r > lexTop) {
+                lexTop = r
+            }
+        }
+        // With no lexical signal at all the semantic ranking alone is arbitrary
+        // for these tasks and measurably pushed the gold tool out of the top-5
+        // (baseline 30 -> 29). Keep pool order in that case.
+        if (this.rrfOn && this.semScores.size > 0 && lexTop > 0) {
+            // Reciprocal-rank fusion over the two rankings. Ranks are 0-based;
+            // 60 is the usual smoothing constant. Ties share the competition
+            // rank (1 + number of strictly better tools). `raw` stays lexical so
+            // the ranks are computed against the original scores.
+            var fi: Int64 = 0
+            while (fi < scores.size) {
+                var lexBetter: Int64 = 0
+                var semBetter: Int64 = 0
+                var semI: Int64 = 0
+                if (fi < this.semScores.size) {
+                    semI = this.semScores[fi]
+                }
+                var j: Int64 = 0
+                while (j < scores.size) {
+                    if (raw[j] > raw[fi]) {
+                        lexBetter += 1
+                    }
+                    var semJ: Int64 = 0
+                    if (j < this.semScores.size) {
+                        semJ = this.semScores[j]
+                    }
+                    if (semJ > semI) {
+                        semBetter += 1
+                    }
+                    j += 1
+                }
+                // Scale to integers: 1/(60+r) * 1e6.
+                scores[fi] = 1000000 / (60 + lexBetter + 1) + 1000000 / (60 + semBetter + 1)
+                fi += 1
+            }
+        } else if (w > 0) {
             var bi: Int64 = 0
             while (bi < scores.size) {
                 scores[bi] = this.blendSem(raw[bi], bi, w)

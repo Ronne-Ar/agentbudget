@@ -164,6 +164,7 @@ func hasFlag(policy: String, flag: String): Bool {
 func applyPoolPolicy(pool: ToolPool, policy: String): Unit {
     pool.setTieBreak(hasFlag(policy, "tie"))
     pool.setSemanticAdaptive(hasFlag(policy, "semadaptive"))
+    pool.setRankFusion(hasFlag(policy, "rrf"))
 }
 
 // One semantic vector: comma-separated integers, index-aligned with the pool.
@@ -182,11 +183,11 @@ func parseSemVec(s: String): ArrayList<Int64> {
 }
 
 func planLine(line: String, pool: ToolPool, tokenNoisePct: Int64, tokenNoiseSeed: Int64): String {
-    return planLineWithPolicy(line, pool, tokenNoisePct, tokenNoiseSeed, "")
+    return planLineWithPolicy(line, pool, tokenNoisePct, tokenNoiseSeed, "", 8)
 }
 
 func planLineWithPolicy(line: String, pool: ToolPool, tokenNoisePct: Int64,
-    tokenNoiseSeed: Int64, policy: String): String {
+    tokenNoiseSeed: Int64, policy: String, squeezeReserve: Int64): String {
     // Normalise every whitespace form we might receive, including the CR that a
     // Windows pipeline appends. `trimAscii` alone does not remove CR.
     let flat = line.replace("\r", " ").replace("\n", " ").replace("\t", " ")
@@ -261,6 +262,7 @@ func planLineWithPolicy(line: String, pool: ToolPool, tokenNoisePct: Int64,
     budgetScheduler.setLowSignalMode(hasFlag(policy, "lowsignal"))
     budgetScheduler.setElbowMode(hasFlag(policy, "elbow"))
     budgetScheduler.setSqueezeMode(hasFlag(policy, "squeeze"))
+    budgetScheduler.setSqueezeReserve(squeezeReserve)
     var s: Scheduler = budgetScheduler
     if (mode == "eager") {
         s = EagerScheduler()
@@ -524,6 +526,7 @@ main(): Int64 {
     var semWeight: Int64 = 0
     var semQueue = ArrayList<String>()
     var semIdx: Int64 = 0
+    var reserve: Int64 = 8
     var running = true
     while (running) {
         match (Console.stdIn.readln()) {
@@ -610,6 +613,14 @@ main(): Int64 {
                             }
                             semIdx = 0
                             println("ok\tsemq=" + semQueue.size.toString())
+                        } else if (head.size == 2 && head[0] == "reserve") {
+                            // Tokens kept aside for the message when squeezing k.
+                            try {
+                                reserve = Int64.parse(head[1])
+                            } catch (e: Exception) {
+                                reserve = 8
+                            }
+                            println("ok\treserve=" + reserve.toString())
                         } else {
                             if (semIdx < semQueue.size) {
                                 pool.setSemantic(semWeight, parseSemVec(semQueue[semIdx]))
@@ -617,7 +628,7 @@ main(): Int64 {
                             } else {
                                 pool.setSemantic(0, ArrayList<Int64>())
                             }
-                            println(planLineWithPolicy(flat, pool, tokenPct, tokenSeed, policy))
+                            println(planLineWithPolicy(flat, pool, tokenPct, tokenSeed, policy, reserve))
                         }
                     }
                 }
